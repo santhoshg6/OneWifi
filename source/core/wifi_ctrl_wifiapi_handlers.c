@@ -134,6 +134,11 @@ void wifiapi_printradioconfig(char *buff, unsigned int buff_size, wifi_radio_ope
         idx += snprintf(&buff[idx], buff_size-idx, " be");
     }
 #endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+    else if (radio_config->variant & WIFI_80211_VARIANT_BN) {
+        idx += snprintf(&buff[idx], buff_size - idx, " bn");
+    }
+#endif /* CONFIG_IEEE80211BN */
 
     if (idx >= buff_size) return;
     idx += snprintf(&buff[idx], buff_size-idx, "\ncsa_beacon_count: %d\n", radio_config->csa_beacon_count);
@@ -336,6 +341,11 @@ static void wifiapi_handle_start_neighbor_scan(char **args, unsigned int num_arg
     scan_mode = atoi(args[2]);
     dwell_time = atoi(args[3]);
 
+    if (vap_index < 0 || vap_index >= MAX_VAP) {
+        snprintf(result_buf, result_buf_size, "Invalid vap index %d\n", vap_index);
+        return;
+    }
+
     for (i = 4; i < num_args; i++) {
         channels[chan_num] = atoi(args[i]);
         chan_num++;
@@ -405,6 +415,13 @@ static void wifiapi_handle_set_btm_request(char **args, unsigned int num_args,
     }
 
     vap_index = atoi(args[1]);
+    if (isVapRepurposed(vap_index)) {
+        wifi_util_dbg_print(WIFI_CTRL, "%s:%d: wifi_api btm request rejected on vap_index:%d\n",
+            __func__, __LINE__, vap_index);
+        snprintf(result_buf, result_buf_size, "Steering is disabled for the repurposed VAP\n");
+        free(btm_request);
+        return;
+    }
     str_to_mac_bytes(args[2], client_mac);
     str_to_mac_bytes(args[3], candidate_mac);
 
@@ -495,6 +512,11 @@ static void wifiapi_handle_hal_get_radio_temperature(char **args, unsigned int n
     wifi_monitor_t *mon_data = (wifi_monitor_t *)get_wifi_monitor();
     wifi_radioTemperature_t *radioTemperatureStats = NULL;
     wifi_radio_operationParam_t* radioOperation = NULL;
+
+    if ((radio_index < 0) || (radio_index >= (INT)getNumberRadios())) {
+        snprintf(result_buf, result_buf_size, "%s:%d Invalid radio index : %d\n", __func__,__LINE__, radio_index);
+        return;
+    }
 
     if (mon_data->radio_presence[radio_index] == false) {
         snprintf(result_buf, result_buf_size, "%s:%d radio_presence is false for radio : %d\n", __func__,__LINE__, radio_index);
@@ -893,6 +915,15 @@ void process_wifiapi_command(char *command, unsigned int len)
             goto publish;
         }
         //call hal_api
+        for (i = 0; i < vap_map->num_vaps; i++) {
+            if (isVapRepurposed(vap_map->vap_array[i].vap_index)) {
+                wifi_util_dbg_print(WIFI_CTRL, "%s:%d: wifi_api %s rejected on vap_index:%d\n",
+                    __func__, __LINE__, args[0], vap_map->vap_array[i].vap_index);
+                snprintf(buff, sizeof(buff),
+                    "%s: repurposed VAP is controlled by private configuration", args[0]);
+                goto publish;
+            }
+        }
         if (wifi_hal_createVAP(radio_index, vap_map) != RETURN_OK) {
             snprintf(buff, sizeof(buff), "%s: wifi_hal_createVAP failed", args[0]);
             goto publish;

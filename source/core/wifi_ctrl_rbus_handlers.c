@@ -854,6 +854,30 @@ int notify_wifi_sec_mode_enabled(wifi_ctrl_t *ctrl, int ap_index, char *old_mode
     return RETURN_OK;
 }
 
+int notify_repurposed_vap_param(wifi_ctrl_t *ctrl, const char *name, bool value)
+{
+    bus_error_t rc;
+    char str[128];
+
+    if (ctrl == NULL) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d: NULL Pointer \n", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    snprintf(str, sizeof(str), "%s,16,%s,%s,3", name, value ? "true" : "false",
+        value ? "false" : "true");
+
+    wifi_util_dbg_print(WIFI_CTRL, "%s:%d: sending str %s as notification to "
+        "WIFI_NOTIFY_SYNC_COMPONENT\n", __func__, __LINE__, str);
+    rc = get_bus_descriptor()->bus_set_string_fn(&ctrl->handle, WIFI_NOTIFY_SYNC_COMPONENT, str);
+    if (rc != bus_error_success) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d: bus: bus_set_string_fn Failed %d\n", __func__,
+            __LINE__, rc);
+        return RETURN_ERR;
+    }
+    return RETURN_OK;
+}
+
 int webconfig_bus_apply_for_dml_thread_update(wifi_ctrl_t *ctrl,
     webconfig_subdoc_encoded_data_t *data)
 {
@@ -1102,62 +1126,14 @@ bus_error_t webconfig_get_dml_subdoc(char *event_name, raw_data_t *p_data, bus_u
     webconfig_subdoc_data_t *data = NULL;
     wifi_mgr_t *mgr = (wifi_mgr_t *)get_wifimgr_obj();
     wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
-    int vap_index;
-    wifi_back_haul_sta_t *sta_info;
-    wifi_platform_property_t *wifi_prop = &((wifi_mgr_t *)get_wifimgr_obj())->hal_cap.wifi_prop;
-    mac_address_t zero_mac;
-    char ifname[100] = {0};
-    int ret = 0;
-    mac_addr_str_t mac_str;
-
-    memset(zero_mac, 0, sizeof(mac_address_t));
-    /*
-      In case of Easymesh mode few checks should be done before the dml subdoc is sent.
-       1) Check al_mac address is non-zero and colocated_mode is either 0 or 1. If any of
-          them incorrect, return bus_error.
-       2) If colocated_mode is 0 then check whether configured al_mac has a valid interface
-          and if it is a interface in interface map should be a sta interface and should be
-          in connected state.
-    */
+    wifi_platform_property_t *wifi_prop = &mgr->hal_cap.wifi_prop;
     if (ctrl->network_mode == rdk_dev_mode_type_em_node ||
         ctrl->network_mode == rdk_dev_mode_type_em_colocated_node) {
-        /* check 1 */
-        if (memcmp(wifi_prop->al_1905_mac, zero_mac, sizeof(mac_address_t)) == 0 ||
-            wifi_prop->colocated_mode == -1) {
+        if (wifi_prop->colocated_mode == -1) {
             wifi_util_error_print(WIFI_CTRL,
-                "%s:%d FATAL Error al_mac:%s or colocated_mode:%d incorrect\n", __func__, __LINE__,
-                to_mac_str(wifi_prop->al_1905_mac, mac_str), wifi_prop->colocated_mode);
+                "%s:%d FATAL Error colocated_mode:%d incorrect\n", __func__, __LINE__,
+                wifi_prop->colocated_mode);
             return bus_error_access_not_allowed;
-        }
-        /* check 2 */
-        if (wifi_prop->colocated_mode == 0) {
-            /* colocated_mode 0 check ifname is sta and connected*/
-            ret = interfacename_from_mac((const mac_address_t *)wifi_prop->al_1905_mac, ifname);
-            if (ret != 0) {
-                wifi_util_error_print(WIFI_CTRL,
-                    "%s:%d FATAL Error Interface not found for al_mac:%s\n", __func__, __LINE__,
-                    to_mac_str(wifi_prop->al_1905_mac, mac_str));
-                return bus_error_access_not_allowed;
-            }
-            vap_index = convert_ifname_to_vap_index(wifi_prop, ifname);
-            if (vap_index != -1) {
-                sta_info = get_wifi_object_sta_parameter(vap_index);
-                if (sta_info == NULL) {
-                    wifi_util_error_print(WIFI_CTRL,
-                        "%s:%d Error backhaul interface:%s(Idx: %d, Ptr: %p) is not sta interface",
-                        __func__, __LINE__, ifname, vap_index, sta_info);
-                    return bus_error_access_not_allowed;
-                }
-            } else {
-                /* check the interface name before treating it as error */
-                if (strncmp(ifname, "eth", strlen("eth")) != 0 &&
-                    strncmp(ifname, "lo", strlen("lo")) != 0) {
-                    wifi_util_error_print(WIFI_CTRL,
-                        "%s:%d Error ifname:%s is not ethernet or loopback interface.\n", __func__,
-                        __LINE__, ifname);
-                    return bus_error_access_not_allowed;
-                }
-            }
         }
     }
 
@@ -2065,6 +2041,8 @@ static void meshStatusHandler(char *event_name, bus_data_prop_t *p_data, void *u
  * A single descriptor table drives GET/SET for all pillar fields so adding
  * a new WEI RFC parameter only requires one new table row.
  * ============================================================ */
+#define WEI_THRESHOLD_MAX 100
+
 #define WEI_FIELD(path, ftype, member) \
     { (path), (ftype), offsetof(wei_rfc_dml_parameters_t, member), sizeof(((wei_rfc_dml_parameters_t *)0)->member) }
 
@@ -2182,6 +2160,11 @@ static bus_error_t wei_set_param(char *event_name, raw_data_t *p_data, bus_user_
     case FIELD_UINT:
         if (p_data->data_type != bus_data_type_uint32) {
             wifi_util_error_print(WIFI_CTRL, "%s:%d %s expects uint32\n", __func__, __LINE__, event_name);
+            return bus_error_invalid_input;
+        }
+        if (strstr(event_name, ".Threshold") != NULL && p_data->raw_data.u32 > WEI_THRESHOLD_MAX) {
+            wifi_util_error_print(WIFI_CTRL, "%s:%d %s value %u exceeds max %d\n", __func__,
+                __LINE__, event_name, p_data->raw_data.u32, WEI_THRESHOLD_MAX);
             return bus_error_invalid_input;
         }
         upd.uval = p_data->raw_data.u32;
@@ -2992,7 +2975,8 @@ void bus_subscribe_events(wifi_ctrl_t *ctrl)
     }
 #endif
 
-    if (ctrl->hotspot_status_subscribed == false) {
+    /* PODs do not provide the gateway GRE hotspot parameter. */
+    if (ctrl->dev_type != dev_subtype_pod && ctrl->hotspot_status_subscribed == false) {
         bus_error_t rc = bus_desc->bus_event_subs_fn(&ctrl->handle, WIFI_HOTSPOT_STATUS,
             hotspotStatusHandler, NULL, 0);
         if (rc == bus_error_success || rc == bus_error_subscription_already_exist) {
@@ -4499,6 +4483,7 @@ bus_error_t get_client_assoc_request_multi(char const* methodName, bus_data_prop
     char vapname[32] = { 0 };
     bm_client_assoc_req mac_addr;
     wifi_platform_property_t *prop = NULL;
+    wifi_monitor_t *mon_data = get_wifi_monitor();
 
     unsigned char *pTmp;
 
@@ -4529,6 +4514,7 @@ bus_error_t get_client_assoc_request_multi(char const* methodName, bus_data_prop
     wifi_util_dbg_print(WIFI_CTRL, "%s:%d %s,%svap_index:%d\r\n", __func__, __LINE__,
         mac_addr.mac_addr, mac_addr.if_name, vap_index);
     if (sta_map != NULL) {
+        pthread_mutex_lock(&mon_data->data_lock);
         sta = (sta_data_t *)hash_map_get(sta_map, mac_addr.mac_addr);
     } else {
         wifi_util_info_print(WIFI_CTRL, "%s:%d , sta_map is null  \n", __func__, __LINE__);
@@ -4540,15 +4526,18 @@ bus_error_t get_client_assoc_request_multi(char const* methodName, bus_data_prop
                 "%s:%d bus_namespace_publish event:%s for vap_index:%d\r\n", __func__, __LINE__,
                 ACCESSPOINT_ASSOC_REQ_EVENT, vap_index);
             memcpy(&tmp_data, &sta->assoc_frame_data.msg_data, sizeof(frame_data_t));
+            pthread_mutex_unlock(&mon_data->data_lock);
             l_data = &tmp_data;
         } else {
             wifi_util_info_print(WIFI_CTRL,
                 "%s:%d assoc req frame not found for vap_index:%d: sta_mac:%s time:%ld\r\n",
                 __func__, __LINE__, vap_index, mac_addr.mac_addr,
                 sta->assoc_frame_data.frame_timestamp);
+            pthread_mutex_unlock(&mon_data->data_lock);
             return bus_error_invalid_input;
         }
     } else {
+        pthread_mutex_unlock(&mon_data->data_lock);
         wifi_util_info_print(WIFI_CTRL, "%s:%d , sta is null  \n", __func__, __LINE__);
         return bus_error_invalid_input;
     }
@@ -4665,6 +4654,15 @@ bus_error_t set_force_vap_apply(char *name, raw_data_t *p_data, bus_user_data_t 
     }
 
     ret = sscanf(name, "Device.WiFi.AccessPoint.%d.ForceApply", &idx);
+    if ((ret == 1) && (idx > 0) && isVapRepurposed(idx - 1)) {
+        wifi_util_info_print(WIFI_CTRL, "%s:%d: %s: repurposed vap created again\n", __func__,
+            __LINE__, name);
+        if (push_event_to_ctrl_queue(&idx, sizeof(idx), wifi_event_type_webconfig,
+                wifi_event_webconfig_repurposed_vap_force_apply, NULL) != RETURN_OK) {
+            return bus_error_general;
+        }
+        return bus_error_success;
+    }
     if (ret == 1 && idx > 0 && idx <= num_of_radios * MAX_NUM_VAP_PER_RADIO) {
         data = (webconfig_subdoc_data_t *)malloc(sizeof(webconfig_subdoc_data_t));
         if (data == NULL) {
@@ -4714,6 +4712,142 @@ bus_error_t set_force_vap_apply(char *name, raw_data_t *p_data, bus_user_data_t 
     wifi_util_error_print(WIFI_CTRL, "%s:%d Invalid name : %s\r\n", __func__, __LINE__, name);
 
     return bus_error_invalid_input;
+}
+
+int set_repurposed_vap_enable(bool enable)
+{
+    wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
+    webconfig_subdoc_data_t *data;
+
+    if (getRepurposeTargetVapIndex() < 0) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d: no vap to repurpose\n", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    data = (webconfig_subdoc_data_t *)malloc(sizeof(webconfig_subdoc_data_t));
+    if (data == NULL) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d: Malloc failed for name %s\n", __func__, __LINE__,
+            WIFI_REPURPOSED_VAP_ENABLE);
+        return RETURN_ERR;
+    }
+
+    wifi_util_info_print(WIFI_CTRL, "%s:%d: %s set to %d, target vap_index:%d\n", __func__,
+        __LINE__, WIFI_REPURPOSED_VAP_ENABLE, enable, getRepurposeTargetVapIndex());
+    if (encode_repurposed_vap_request(ctrl, enable, data) != RETURN_OK) {
+        free(data);
+        return RETURN_ERR;
+    }
+
+    push_event_to_ctrl_queue(data->u.encoded.raw, strlen(data->u.encoded.raw),
+        wifi_event_type_webconfig, wifi_event_webconfig_set_data, NULL);
+    webconfig_data_free(data);
+    free(data);
+
+    return RETURN_OK;
+}
+
+int encode_repurposed_vap_request(wifi_ctrl_t *ctrl, bool enable, webconfig_subdoc_data_t *data)
+{
+    webconfig_init_subdoc_data(data);
+    data->u.decoded.repurposed_vap = enable ? webconfig_repurposed_vap_enable : webconfig_repurposed_vap_disable;
+    if (webconfig_encode(&ctrl->webconfig, data, webconfig_subdoc_type_private) != webconfig_error_none) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d: Error in encoding private subdoc\n", __func__, __LINE__);
+        webconfig_data_free(data);
+        return RETURN_ERR;
+    }
+    return RETURN_OK;
+}
+
+static struct {
+    pthread_once_t once;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    bool waiting;
+    bool enable;
+    bool done;
+    bool applied;
+} g_repurposed_request = { .once = PTHREAD_ONCE_INIT, .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void repurposed_vap_request_init(void)
+{
+    pthread_condattr_t attr;
+
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_repurposed_request.cond, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+int apply_repurposed_vap_request(bool enable, unsigned int timeout_sec)
+{
+    struct timespec ts;
+    int ret;
+
+    pthread_once(&g_repurposed_request.once, repurposed_vap_request_init);
+    pthread_mutex_lock(&g_repurposed_request.lock);
+    g_repurposed_request.waiting = true;
+    g_repurposed_request.enable = enable;
+    g_repurposed_request.done = false;
+    pthread_mutex_unlock(&g_repurposed_request.lock);
+
+    if (push_event_to_ctrl_queue(&enable, sizeof(enable), wifi_event_type_webconfig,
+            wifi_event_webconfig_repurposed_vap_request, NULL) != RETURN_OK) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d: %s request not queued\n", __func__, __LINE__,
+            enable ? "enable" : "disable");
+        pthread_mutex_lock(&g_repurposed_request.lock);
+        g_repurposed_request.waiting = false;
+        pthread_mutex_unlock(&g_repurposed_request.lock);
+        return RETURN_ERR;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += timeout_sec;
+    pthread_mutex_lock(&g_repurposed_request.lock);
+    while (!g_repurposed_request.done) {
+        if (pthread_cond_timedwait(&g_repurposed_request.cond, &g_repurposed_request.lock,
+                &ts) != 0) {
+            break;
+        }
+    }
+    if (!g_repurposed_request.done) {
+        ret = ETIMEDOUT;
+    } else {
+        ret = g_repurposed_request.applied ? RETURN_OK : RETURN_ERR;
+    }
+    g_repurposed_request.waiting = false;
+    pthread_mutex_unlock(&g_repurposed_request.lock);
+
+    wifi_util_info_print(WIFI_CTRL, "%s:%d: %s request of the %s subdoc: %s\n", __func__, __LINE__,
+        enable ? "enable" : "disable", WIFI_REPURPOSED_VAP_SUBDOC,
+        (ret == RETURN_OK)     ? "applied" :
+            (ret == ETIMEDOUT) ? "not applied in time" :
+                                 "failed");
+    return ret;
+}
+
+bool repurposed_vap_request_waited(bool enable)
+{
+    bool waited;
+
+    pthread_once(&g_repurposed_request.once, repurposed_vap_request_init);
+    pthread_mutex_lock(&g_repurposed_request.lock);
+    waited = g_repurposed_request.waiting && !g_repurposed_request.done &&
+        (g_repurposed_request.enable == enable);
+    pthread_mutex_unlock(&g_repurposed_request.lock);
+    return waited;
+}
+
+void repurposed_vap_request_done(bool enable, bool applied)
+{
+    pthread_once(&g_repurposed_request.once, repurposed_vap_request_init);
+    pthread_mutex_lock(&g_repurposed_request.lock);
+    if (g_repurposed_request.waiting && !g_repurposed_request.done &&
+        (g_repurposed_request.enable == enable)) {
+        g_repurposed_request.done = true;
+        g_repurposed_request.applied = applied;
+        pthread_cond_signal(&g_repurposed_request.cond);
+    }
+    pthread_mutex_unlock(&g_repurposed_request.lock);
 }
 
 void register_endpoint_components(wifi_ctrl_t *ctrl)

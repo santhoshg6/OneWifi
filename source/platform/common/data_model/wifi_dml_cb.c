@@ -1357,6 +1357,24 @@ bool radio_set_param_string_value(void *obj_ins_context, char *param_name,
             return false;
         }
 
+#ifdef CONFIG_IEEE80211BE
+        if ((radio_variant & WIFI_80211_VARIANT_BE) && !(radio_variant & WIFI_80211_VARIANT_AX)) {
+            wifi_util_error_print(WIFI_DMCLI, "%s:%d: be requires ax to be set, str_variant=%s\n",
+                __func__, __LINE__, output_value->buff);
+            return false;
+        }
+#endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+        if ((radio_variant & WIFI_80211_VARIANT_BN) &&
+            (!(radio_variant & WIFI_80211_VARIANT_AX) ||
+                !(radio_variant & WIFI_80211_VARIANT_BE))) {
+            wifi_util_error_print(WIFI_DMCLI,
+                "%s:%d: bn requires ax and be to be set, str_variant=%s\n", __func__, __LINE__,
+                output_value->buff);
+            return false;
+        }
+#endif /* CONFIG_IEEE80211BN */
+
         wifi_util_dbg_print(WIFI_DMCLI, "WIFI MODE SET[%d]\n", radio_variant);
 
         if (validate_wifi_hw_variant(pcfg->band, radio_variant) != RETURN_OK) {
@@ -4818,10 +4836,18 @@ bool wps_set_param_bool_value(void *obj_ins_context, char *param_name, bool outp
             }
         }
     } else if (STR_CMP(param_name, "X_CISCO_COM_CancelSession")) {
-        instance_number -= 1;
+#ifndef EASY_MESH_NODE
+        if (p_dm_vap_info->u.bss_info.wps.enable == false) {
+            wifi_util_error_print(WIFI_DMCLI,
+                "%s:%d: WPS not enabled for %s, cancel session not supported\n",
+                __func__, __LINE__, p_dm_vap_info->vap_name);
+            return false;
+        }
+#endif
+        int32_t vap_index = instance_number - 1;
         wifi_util_dbg_print(WIFI_DMCLI, "%s:%d: WPS cancel for vap %d\n", __func__, __LINE__,
-            instance_number);
-        push_event_to_ctrl_queue(&instance_number, sizeof(instance_number), wifi_event_type_command,
+            vap_index);
+        push_event_to_ctrl_queue(&vap_index, sizeof(vap_index), wifi_event_type_command,
             wifi_event_type_command_wps_cancel, NULL);
     } else {
         wifi_util_info_print(WIFI_DMCLI, "%s:%d: unsupported param name:%s\n", __func__, __LINE__,

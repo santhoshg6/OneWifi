@@ -99,7 +99,7 @@
 #define ONEWIFI_DB_VERSION_MLD_LINK_ID_FLAG 100053
 #define ONEWIFI_DB_VERSION_2G11AXENABLE_RFC_FLAG 100054
 #define ONEWIFI_DB_VERSION_2GIEEE80211AX_FLAG 100056
-
+#define ONEWIFI_DB_VERSION_IEEE80211BN_FLAG 100057
 
 #define IGNITE_MIN_CHUTIL_THRESHOLD  50
 #define IGNITE_MAX_CHUTIL_THRESHOLD 100
@@ -281,6 +281,8 @@ void callback_Wifi_Rfc_Config(ovsdb_update_monitor_t *mon, struct schema_Wifi_Rf
         rfc_param->tcm_secure_5g_rfc = new_rec->tcm_secure_5g_rfc;
         rfc_param->tcm_secure_6g_rfc = new_rec->tcm_secure_6g_rfc;
         rfc_param->wpa3_compatibility_enable = new_rec->wpa3_compatibility_enable;
+        rfc_param->repurposed_vap_enable = new_rec->repurposed_vap_enable;
+        rfc_param->repurposed_vap_security_mode = new_rec->repurposed_vap_security_mode;
         rfc_param->csi_analytics_enabled_rfc = new_rec->csi_analytics_enabled_rfc;
         rfc_param->xfi_tel_enable_rfc = new_rec->xfi_tel_enable_rfc;
         rfc_param->multiap_rfc = new_rec->multiap_rfc;
@@ -928,6 +930,7 @@ void callback_Wifi_Security_Config(ovsdb_update_monitor_t *mon,
                 new_rec->eap_identity_req_retries,new_rec->eap_req_timeout,new_rec->eap_req_retries,new_rec->disable_pmksa_caching,
                 new_rec->max_auth_attempts,new_rec->blacklist_table_timeout,new_rec->identity_req_retry_interval,new_rec->server_retries,
                 new_rec->das_ip,new_rec->das_port,new_rec->wpa3_transition_disable,new_rec->security_mode_new,new_rec->encryption_method_new);
+        repurposed_vap_security_cache_convert(i, l_security_cfg);
 
         pthread_mutex_unlock(&g_wifidb->data_cache_lock);
         vap_index = convert_vap_name_to_index(&g_wifidb->hal_cap.wifi_prop, new_rec->vap_name);
@@ -2132,6 +2135,8 @@ int wifidb_get_rfc_config(UINT rfc_id, wifi_rfc_dml_parameters_t *rfc_info)
     rfc_info->tcm_secure_5g_rfc = pcfg->tcm_secure_5g_rfc;
     rfc_info->tcm_secure_6g_rfc = pcfg->tcm_secure_6g_rfc;
     rfc_info->wpa3_compatibility_enable = pcfg->wpa3_compatibility_enable;
+    rfc_info->repurposed_vap_enable = pcfg->repurposed_vap_enable;
+    rfc_info->repurposed_vap_security_mode = pcfg->repurposed_vap_security_mode;
     rfc_info->csi_analytics_enabled_rfc = pcfg->csi_analytics_enabled_rfc;
     rfc_info->xfi_tel_enable_rfc = pcfg->xfi_tel_enable_rfc;
     rfc_info->multiap_rfc = pcfg->multiap_rfc;
@@ -2625,6 +2630,11 @@ int wifidb_update_wifi_vap_config(int radio_index, wifi_vap_info_map_t *config,
     wifi_util_dbg_print(WIFI_DB,"%s:%d:VAP Config update for radio index=%d No of Vaps=%d\n",__func__, __LINE__,radio_index,config->num_vaps);
     for(i=0;i<config->num_vaps;i++)
     {
+        if (strcmp(config->vap_array[i].repurposed_vap_name, WIFI_REPURPOSED_PRIVATE_2G_NAME) == 0) {
+            wifi_util_dbg_print(WIFI_DB, "%s:%d: %s holds the repurposed role, not persisted\n",
+                __func__, __LINE__, config->vap_array[i].vap_name);
+            continue;
+        }
         wifidb_print("%s:%d Updated WIFI DB. vap Config updated successful for radio %s and vap_name %s. \n",__func__, __LINE__,name,config->vap_array[i].vap_name);
         wifidb_update_wifi_vap_info(config->vap_array[i].vap_name, &config->vap_array[i],
             &rdk_config[i]);
@@ -2848,7 +2858,7 @@ extern const char* get_passpoint_json_by_vap_name(const char* vap_name);
 extern const char* get_anqp_json_by_vap_name(const char* vap_name);
 extern void reset_passpoint_json(const char* vap_name);
 extern void reset_anqp_json(const char* vap_name);
-extern int get_wifi_last_reboot_reason_psm_value(char *last_reboot_reason);
+extern int get_wifi_last_reboot_reason_psm_value(char *last_reboot_reason, size_t len);
 
 void wifidb_reset_macfilter_hashmap()
 {
@@ -2888,9 +2898,9 @@ void wifidb_reset_macfilter_hashmap()
     return;
 }
  
-void wifidb_get_wifi_macfilter_config()
+static void wifidb_load_wifi_macfilter_config(const char *vap_name)
 {
-    struct schema_Wifi_MacFilter_Config *pcfg;
+    struct schema_Wifi_MacFilter_Config *pcfg, *pcfg_list;
     int count, itr;
     char *ptr_t, *tmp, *tmp_mac, *tmp_vap_name, delim[2] = "-";
     rdk_wifi_vap_info_t *l_rdk_vap_array = NULL;
@@ -2900,7 +2910,8 @@ void wifidb_get_wifi_macfilter_config()
     int vap_index;
 
     g_wifidb = (wifi_db_t*) get_wifidb_obj();
-    pcfg = onewifi_ovsdb_table_select_where(g_wifidb->wifidb_sock_path, &table_Wifi_MacFilter_Config, NULL, &count);
+    pcfg_list = pcfg = onewifi_ovsdb_table_select_where(g_wifidb->wifidb_sock_path, &table_Wifi_MacFilter_Config, NULL,
+        &count);
     if (pcfg == NULL) {
         wifidb_print("%s:%d Table table_Wifi_MacFilter_Config not found, entry count=%d\n",__func__, __LINE__, count);
         return;
@@ -2910,6 +2921,11 @@ void wifidb_get_wifi_macfilter_config()
         tmp = strdup(pcfg->macfilter_key);
         if (tmp != NULL) {
             tmp_vap_name = strtok_r(tmp, delim, &ptr_t);
+            if ((vap_name != NULL) && ((tmp_vap_name == NULL) || (strcmp(tmp_vap_name, vap_name) != 0))) {
+                pcfg++;
+                free(tmp);
+                continue;
+            }
             vap_index = convert_vap_name_to_index(&((wifi_mgr_t*) get_wifimgr_obj())->hal_cap.wifi_prop, tmp_vap_name);
             if (vap_index == -1) {
                 wifi_util_dbg_print(WIFI_DB,"%s:%d: Unable to find vap_index for vap_name %s\n", __func__, __LINE__, tmp_vap_name);
@@ -2930,7 +2946,7 @@ void wifidb_get_wifi_macfilter_config()
             tmp_mac = strdup(pcfg->device_mac);
             if (tmp_mac == NULL) {
                 wifi_util_error_print(WIFI_DB,"%s:%d: Failed to dup str \n", __func__, __LINE__);
-                return;
+                break;
             }
             str_tolower(tmp_mac);
             tmp_acl_entry = hash_map_get(l_rdk_vap_array->acl_map, tmp_mac);
@@ -2939,7 +2955,7 @@ void wifidb_get_wifi_macfilter_config()
                 if (tmp_acl_entry == NULL) {
                     wifi_util_dbg_print(WIFI_DB,"%s:%d: NULL Pointer \n", __func__, __LINE__);
                     free(tmp_mac);
-                    return;
+                    break;
                 }
                 memset(tmp_acl_entry, 0, sizeof(acl_entry_t));
 
@@ -2969,7 +2985,13 @@ void wifidb_get_wifi_macfilter_config()
         pcfg++;
     }
 
+    free(pcfg_list);
     return;
+}
+
+void wifidb_get_wifi_macfilter_config()
+{
+    wifidb_load_wifi_macfilter_config(NULL);
 }
 
 /************************************************************************************
@@ -3708,6 +3730,7 @@ int wifidb_get_wifi_ignite_config(ignite_config_t *ignite_cfg)
     ignite_cfg->min_chanutil_threshold = (float)pcfg->min_chanutil_threshold;
     ignite_cfg->max_chanutil_threshold = (float)pcfg->max_chanutil_threshold;
     ignite_cfg->SNR_difference         = (float)pcfg->snr_difference;
+    free(pcfg);
     return 0;
 }
 
@@ -5042,6 +5065,8 @@ void wifidb_init_rfc_config_default(wifi_rfc_dml_parameters_t *config)
     rfc_config.tcm_secure_5g_rfc = false;
     rfc_config.tcm_secure_6g_rfc = false;
     rfc_config.wpa3_compatibility_enable = false;
+    rfc_config.repurposed_vap_enable = false;
+    rfc_config.repurposed_vap_security_mode = 0;
     rfc_config.csi_analytics_enabled_rfc = false;
     rfc_config.xfi_tel_enable_rfc = false;
     rfc_config.multiap_rfc = false;
@@ -5257,6 +5282,19 @@ static void wifidb_radio_config_upgrade(unsigned int index, wifi_radio_operation
             }
         }
     }
+
+#ifdef CONFIG_IEEE80211BN
+    if (g_wifidb->db_version < ONEWIFI_DB_VERSION_IEEE80211BN_FLAG &&
+        (config->variant & WIFI_80211_VARIANT_BE)) {
+        wifi_util_info_print(WIFI_DB, "%s:%d upgrade radio=%d config for 11bn, old db version: %d total radios: %u\n",
+            __func__, __LINE__, index, g_wifidb->db_version, total_radios);
+        config->variant |= WIFI_80211_VARIANT_BN;
+        if (wifidb_update_wifi_radio_config(index, config, rdk_config) != RETURN_OK) {
+            wifi_util_error_print(WIFI_DB, "%s:%d error in updating radio config\n", __func__, __LINE__);
+            return;
+        }
+    }
+#endif /* CONFIG_IEEE80211BN */
 }
 
 int wifidb_get_default_mld_link_id(int band)
@@ -5802,7 +5840,7 @@ void *start_wifidb_func(void *arg)
             strncpy(last_reboot_reason, (char *)data.raw_data.bytes, data.raw_data_len);
             get_bus_descriptor()->bus_data_free_fn(&data);
         } else {
-            get_wifi_last_reboot_reason_psm_value(last_reboot_reason);
+            get_wifi_last_reboot_reason_psm_value(last_reboot_reason, sizeof(last_reboot_reason));
         }
         wifi_util_info_print(WIFI_DB, "%s:%d last_reboot_reason:%s \n", __func__, __LINE__,
             last_reboot_reason);
@@ -6545,6 +6583,7 @@ int wifidb_update_rfc_config(UINT rfc_id, wifi_rfc_dml_parameters_t *rfc_param)
         return -1;
     }
 
+    memset(&cfg, 0, sizeof(cfg));
     sprintf(index,"%d",rfc_id);
     where = onewifi_ovsdb_tran_cond(OCLM_STR, "rfc_id", OFUNC_EQ, index);
     pcfg = onewifi_ovsdb_table_select_where(g_wifidb->wifidb_sock_path, &table_Wifi_Rfc_Config, where, &count);
@@ -6579,6 +6618,8 @@ int wifidb_update_rfc_config(UINT rfc_id, wifi_rfc_dml_parameters_t *rfc_param)
     cfg.tcm_secure_5g_rfc = rfc_param->tcm_secure_5g_rfc;
     cfg.tcm_secure_6g_rfc = rfc_param->tcm_secure_6g_rfc;
     cfg.wpa3_compatibility_enable = rfc_param->wpa3_compatibility_enable;
+    cfg.repurposed_vap_enable = rfc_param->repurposed_vap_enable;
+    cfg.repurposed_vap_security_mode = rfc_param->repurposed_vap_security_mode;
     cfg.csi_analytics_enabled_rfc = rfc_param->csi_analytics_enabled_rfc;
     cfg.xfi_tel_enable_rfc = rfc_param->xfi_tel_enable_rfc;
     cfg.multiap_rfc = rfc_param->multiap_rfc;
@@ -7009,6 +7050,70 @@ int wifidb_get_wifi_vap_info(char *vap_name, wifi_vap_info_t *config,
         }
     }
     free(pcfg);
+    return RETURN_OK;
+}
+
+int wifidb_reload_wifi_vap_config(char *vap_name)
+{
+    wifi_mgr_t *g_wifidb = get_wifimgr_obj();
+    wifi_vap_info_t *l_vap_info, vap_info;
+    rdk_wifi_vap_info_t *l_rdk_vap_info, rdk_vap_info;
+    wifi_InterworkingElement_t interworking;
+    acl_entry_t *acl_entry, *tmp_acl_entry;
+    mac_addr_str_t mac_str;
+    int vap_index;
+
+    vap_index = convert_vap_name_to_index(&g_wifidb->hal_cap.wifi_prop, vap_name);
+    if ((vap_index < 0) || isVapSTAMesh(vap_index)) {
+        wifi_util_error_print(WIFI_DB, "%s:%d: %s invalid vap name\n", __func__, __LINE__,
+            vap_name);
+        return RETURN_ERR;
+    }
+    l_vap_info = get_wifidb_vap_parameters(vap_index);
+    l_rdk_vap_info = get_wifidb_rdk_vap_info(vap_index);
+    if ((l_vap_info == NULL) || (l_rdk_vap_info == NULL)) {
+        wifi_util_error_print(WIFI_DB, "%s:%d: no cache for vap index %d\n", __func__, __LINE__,
+            vap_index);
+        return RETURN_ERR;
+    }
+
+    memset(&vap_info, 0, sizeof(vap_info));
+    vap_info.vap_mode = l_vap_info->vap_mode;
+    memcpy(vap_info.u.bss_info.bssid, l_vap_info->u.bss_info.bssid, sizeof(vap_info.u.bss_info.bssid));
+    memcpy(&rdk_vap_info, l_rdk_vap_info, sizeof(rdk_vap_info));
+    if (wifidb_get_wifi_vap_info(vap_name, &vap_info, &rdk_vap_info) != RETURN_OK) {
+        wifi_util_error_print(WIFI_DB, "%s:%d: failed to get %s config\n", __func__, __LINE__,
+            vap_name);
+        return RETURN_ERR;
+    }
+    if (wifidb_get_interworking_config(vap_name, &interworking) == RETURN_OK) {
+        memcpy(&vap_info.u.bss_info.interworking.interworking, &interworking, sizeof(interworking));
+    }
+    wifidb_get_wifi_security_config(vap_name, &vap_info.u.bss_info.security);
+    if (isVapHotspot(vap_index)) {
+        wifidb_get_preassoc_ctrl_config(vap_name, &vap_info.u.bss_info.preassoc);
+        wifidb_get_postassoc_ctrl_config(vap_name, &vap_info.u.bss_info.postassoc);
+    }
+
+    pthread_mutex_lock(&g_wifidb->data_cache_lock);
+    memcpy(l_vap_info, &vap_info, sizeof(wifi_vap_info_t));
+    l_rdk_vap_info->exists = rdk_vap_info.exists;
+    if (l_rdk_vap_info->acl_map != NULL) {
+        acl_entry = hash_map_get_first(l_rdk_vap_info->acl_map);
+        while (acl_entry != NULL) {
+            to_mac_str(acl_entry->mac, mac_str);
+            str_tolower(mac_str);
+            acl_entry = hash_map_get_next(l_rdk_vap_info->acl_map, acl_entry);
+            tmp_acl_entry = hash_map_remove(l_rdk_vap_info->acl_map, mac_str);
+            if (tmp_acl_entry != NULL) {
+                free(tmp_acl_entry);
+            }
+        }
+    }
+    wifidb_load_wifi_macfilter_config(vap_name);
+    pthread_mutex_unlock(&g_wifidb->data_cache_lock);
+
+    wifi_util_dbg_print(WIFI_DB, "%s:%d: %s reloaded from wifidb\n", __func__, __LINE__, vap_name);
     return RETURN_OK;
 }
 
@@ -7670,10 +7775,11 @@ int wifidb_init_radio_config_default(int radio_index,wifi_radio_operationParam_t
             cfg->variant = WIFI_80211_VARIANT_G | WIFI_80211_VARIANT_N;
 #endif /* _XER5_PRODUCT_REQ_ || QCOM_ATH12K_PORT */
 #if defined(NEWPLATFORM_PORT) || defined(_MERCURY_PRODUCT_REQ_) || defined(_SCER11BEL_PRODUCT_REQ_) \
- || defined(_XB10_PRODUCT_REQ_) || defined(_XB8_PRODUCT_REQ_) || defined(_XB7_PRODUCT_REQ_)
+ || defined(_XB10_PRODUCT_REQ_) || defined(_XB8_PRODUCT_REQ_) || defined(_XB7_PRODUCT_REQ_) \
+ || defined(_SR213_PRODUCT_REQ_) || defined(_SCXF11BFL_PRODUCT_REQ_) || defined(_WNXL11BWL_PRODUCT_REQ_)
             cfg->variant |= WIFI_80211_VARIANT_AX;
 #endif /* NEWPLATFORM_PORT || _MERCURY_PRODUCT_REQ_ || _SCER11BEL_PRODUCT_REQ_ || _XB10_PRODUCT_REQ_ \
- || _XB8_PRODUCT_REQ_ || _XB7_PRODUCT_REQ_ */
+ || _XB8_PRODUCT_REQ_ || _XB7_PRODUCT_REQ_ || _SR213_PRODUCT_REQ_ || _SCXF11BFL_PRODUCT_REQ_ || _WNXL11BWL_PRODUCT_REQ_*/
 
 #ifdef CONFIG_IEEE80211BE
 #if defined(_PLATFORM_BANANAPI_R4_) || defined(_MERCURY_PRODUCT_REQ_) || defined(QCOM_ATH12K_PORT)
@@ -7683,7 +7789,11 @@ int wifidb_init_radio_config_default(int radio_index,wifi_radio_operationParam_t
             cfg->channelWidth = WIFI_CHANNELBANDWIDTH_40MHZ;
 #endif  /* _PLATFORM_BANANAPI_R4_ */
 #endif /* CONFIG_IEEE80211BE */
-
+#if defined(CONFIG_IEEE80211BN)
+            if (cfg->variant & WIFI_80211_VARIANT_BE) {
+                cfg->variant |= WIFI_80211_VARIANT_BN;
+            }
+#endif /* defined(CONFIG_IEEE80211BN) */
 
 #if defined(_PP203X_PRODUCT_REQ_) || defined(_MERCURY_PRODUCT_REQ_)
             cfg->beaconInterval = 100;
@@ -7714,6 +7824,9 @@ int wifidb_init_radio_config_default(int radio_index,wifi_radio_operationParam_t
 #ifdef CONFIG_IEEE80211BE
             cfg->variant |= WIFI_80211_VARIANT_BE;
 #endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+            cfg->variant |= WIFI_80211_VARIANT_BN;
+#endif /* CONFIG_IEEE80211BN */
             break;
         case WIFI_FREQUENCY_5H_BAND:
             cfg->operatingClass = 128;
@@ -7730,6 +7843,9 @@ int wifidb_init_radio_config_default(int radio_index,wifi_radio_operationParam_t
 #ifdef CONFIG_IEEE80211BE
             cfg->variant |= WIFI_80211_VARIANT_BE;
 #endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+            cfg->variant |= WIFI_80211_VARIANT_BN;
+#endif /* CONFIG_IEEE80211BN */
             break;
         case WIFI_FREQUENCY_6_BAND:
             cfg->operatingClass = 134;
@@ -7748,6 +7864,9 @@ int wifidb_init_radio_config_default(int radio_index,wifi_radio_operationParam_t
             cfg->channelWidth = WIFI_CHANNELBANDWIDTH_320MHZ;
 #endif /* _PLATFORM_BANANAPI_R4_ */
 #endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+            cfg->variant |= WIFI_80211_VARIANT_BN;
+#endif /* CONFIG_IEEE80211BN */
             break;
         default:
             wifi_util_error_print(WIFI_DB,"%s:%d radio index %d, invalid band %d\n", __func__,
@@ -8092,6 +8211,10 @@ int wifidb_init_vap_config_default(int vap_index, wifi_vap_info_t *config,
         } else if (isVapLnfSecure (vap_index)) {
             cfg->u.bss_info.security.mode = wifi_security_mode_wpa2_enterprise;
             cfg->u.bss_info.security.encr = wifi_encryption_aes;
+        } else if (isVapXhs(vap_index) && band != WIFI_FREQUENCY_6_BAND) {
+            cfg->u.bss_info.security.mode = wifi_security_mode_wpa2_personal;
+            cfg->u.bss_info.security.encr = wifi_encryption_aes;
+            cfg->u.bss_info.bssHotspot = false;
         } else if (isVapPrivate(vap_index))  {
             if (band == WIFI_FREQUENCY_6_BAND) {
                 cfg->u.bss_info.security.mode = wifi_security_mode_wpa3_personal;
@@ -10095,16 +10218,21 @@ int get_wifi_db_psm_enable_status(bool *wifi_psm_db_enabled)
     return RETURN_OK;
 }
 
-int get_wifi_last_reboot_reason_psm_value(char *last_reboot_reason)
+int get_wifi_last_reboot_reason_psm_value(char *last_reboot_reason, size_t len)
 {
     char *str = NULL;
     char strValue[256] = {0};
     wifi_ccsp_desc_t *p_ccsp_desc = &get_wificcsp_obj()->desc;
 
+    if (last_reboot_reason == NULL || len == 0) {
+        wifi_util_error_print(WIFI_MGR,"%s:%d Invalid input parameters\n", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
     memset(strValue, 0, sizeof(strValue));
     str = p_ccsp_desc->psm_get_value_fn(LAST_REBOOT_REASON_NAMESPACE, strValue, sizeof(strValue));
     if (str != NULL) {
-        strcpy(last_reboot_reason, str);
+        snprintf(last_reboot_reason, len, "%s", str);
         wifi_util_dbg_print(WIFI_MGR,"str is %s and last_reboot_reason is %s\n", str, last_reboot_reason);
     } else {
         wifi_util_error_print(WIFI_MGR,"%s:%d last_reboot_reason:%s \r\n", __func__, __LINE__, last_reboot_reason);
@@ -10165,7 +10293,7 @@ int get_all_param_from_psm_and_set_into_db(void)
             }
         } else {
             get_wifi_db_psm_enable_status(&wifi_psm_db_enabled);
-            get_wifi_last_reboot_reason_psm_value(last_reboot_reason);
+            get_wifi_last_reboot_reason_psm_value(last_reboot_reason, sizeof(last_reboot_reason));
         }
 
         wifi_util_info_print(WIFI_MGR, "%s psm:%d last_reboot_reason:%s \n", __func__,

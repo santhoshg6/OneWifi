@@ -2763,7 +2763,10 @@ int validate_wifi_hw_variant(wifi_freq_bands_t radio_band, wifi_ieee80211Variant
 #ifdef CONFIG_IEEE80211BE
         MASK_BITSET(wifi_hw_mode, WIFI_80211_VARIANT_BE);
 #endif /* CONFIG_IEEE80211BE */
-        if(wifi_hw_mode != 0) {
+#ifdef CONFIG_IEEE80211BN
+        MASK_BITSET(wifi_hw_mode, WIFI_80211_VARIANT_BN);
+#endif /* CONFIG_IEEE80211BN */
+        if (wifi_hw_mode != 0) {
             wifi_util_error_print(WIFI_WEBCONFIG, "%s() %d Error wifi_hw_mode %d\n", __FUNCTION__, __LINE__, wifi_hw_mode);
             return RETURN_ERR;
         }
@@ -2779,6 +2782,9 @@ int validate_wifi_hw_variant(wifi_freq_bands_t radio_band, wifi_ieee80211Variant
 #ifdef CONFIG_IEEE80211BE
         MASK_BITSET(wifi_hw_mode, WIFI_80211_VARIANT_BE);
 #endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+        MASK_BITSET(wifi_hw_mode, WIFI_80211_VARIANT_BN);
+#endif /* CONFIG_IEEE80211BN */
         if (wifi_hw_mode != 0) {
             wifi_util_error_print(WIFI_WEBCONFIG, "%s() %d Error wifi_hw_mode %d\n", __FUNCTION__, __LINE__, wifi_hw_mode);
             return RETURN_ERR;
@@ -2789,6 +2795,9 @@ int validate_wifi_hw_variant(wifi_freq_bands_t radio_band, wifi_ieee80211Variant
 #ifdef CONFIG_IEEE80211BE
         MASK_BITSET(wifi_hw_mode, WIFI_80211_VARIANT_BE);
 #endif /* CONFIG_IEEE80211BE */
+#ifdef CONFIG_IEEE80211BN
+        MASK_BITSET(wifi_hw_mode, WIFI_80211_VARIANT_BN);
+#endif /* CONFIG_IEEE80211BN */
         if (wifi_hw_mode != 0) {
             wifi_util_error_print(WIFI_WEBCONFIG, "%s() %d Error wifi_hw_mode %d\n", __FUNCTION__, __LINE__, wifi_hw_mode);
             return RETURN_ERR;
@@ -3433,9 +3442,6 @@ webconfig_error_t decode_device_info(const cJSON *device_cfg, wifi_platform_prop
 
     decode_param_string(device_cfg, "CMMAC", param);
     str_to_mac_bytes(param->valuestring,info->cm_mac);
-
-    decode_param_string(device_cfg, "AL1905-MAC", param);
-    str_to_mac_bytes(param->valuestring,info->al_1905_mac);
 
     return webconfig_error_none;
 }
@@ -4182,6 +4188,45 @@ webconfig_error_t decode_mac_object(rdk_wifi_vap_info_t *rdk_vap_info, cJSON *ob
             acl_entry = NULL;
         }
     }
+
+    return webconfig_error_none;
+}
+
+webconfig_error_t decode_repurposed_vap_object(const cJSON *json, webconfig_repurposed_vap_t *config)
+{
+    const cJSON *obj, *param;
+
+    if ((json == NULL) || (config == NULL)) {
+        wifi_util_error_print(WIFI_WEBCONFIG, "%s:%d: NULL pointer\n", __func__, __LINE__);
+        return webconfig_error_decode;
+    }
+
+    *config = webconfig_repurposed_vap_unchanged;
+    obj = cJSON_GetObjectItem(json, WIFI_REPURPOSED_VAP_OBJECT);
+    if (obj == NULL) {
+        return webconfig_error_none;
+    }
+    if (cJSON_IsObject(obj) == false) {
+        wifi_util_error_print(WIFI_WEBCONFIG, "%s:%d: %s validation failed, not an object\n",
+            __func__, __LINE__, WIFI_REPURPOSED_VAP_OBJECT);
+        return webconfig_error_decode;
+    }
+
+    param = cJSON_GetObjectItem(obj, "Enabled");
+    if (param == NULL) {
+        wifi_util_dbg_print(WIFI_WEBCONFIG, "%s:%d: %s without Enabled, current setting kept\n",
+            __func__, __LINE__, WIFI_REPURPOSED_VAP_OBJECT);
+        return webconfig_error_none;
+    }
+    if (cJSON_IsBool(param) == false) {
+        wifi_util_error_print(WIFI_WEBCONFIG,
+            "%s:%d: %s validation failed, Enabled is not boolean\n", __func__, __LINE__,
+            WIFI_REPURPOSED_VAP_OBJECT);
+        return webconfig_error_decode;
+    }
+    *config = cJSON_IsTrue(param) ? webconfig_repurposed_vap_enable : webconfig_repurposed_vap_disable;
+    wifi_util_dbg_print(WIFI_WEBCONFIG, "%s:%d: %s Enabled:%d\n", __func__, __LINE__, WIFI_REPURPOSED_VAP_OBJECT,
+        *config == webconfig_repurposed_vap_enable);
 
     return webconfig_error_none;
 }
